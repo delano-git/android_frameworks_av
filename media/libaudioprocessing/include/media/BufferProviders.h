@@ -103,7 +103,8 @@ class DownmixerBufferProvider : public CopyBufferProvider {
 public:
     DownmixerBufferProvider(audio_channel_mask_t inputChannelMask,
             audio_channel_mask_t outputChannelMask, audio_format_t format,
-            uint32_t sampleRate, int32_t sessionId, size_t bufferFrameCount);
+            uint32_t sampleRate, int32_t sessionId, size_t bufferFrameCount,
+            bool useGameDap = false);
     virtual ~DownmixerBufferProvider();
     //Overrides
     virtual void copyFrames(void *dst, const void *src, size_t frames);
@@ -111,6 +112,12 @@ public:
     bool isValid() const { return mDownmixInterface.get() != NULL; }
     static status_t init();
     static bool isMultichannelCapable() { return sIsMultichannelCapable; }
+    static bool isGameDapSupported(audio_channel_mask_t inputChannelMask,
+            audio_channel_mask_t outputChannelMask) {
+        return sIsGameDapCapable && inputChannelMask == AUDIO_CHANNEL_OUT_5POINT1POINT2
+                && outputChannelMask == AUDIO_CHANNEL_OUT_STEREO;
+    }
+    void setOutputDevice(audio_devices_t device);
 
 protected:
     sp<EffectsFactoryHalInterface> mEffectsFactory;
@@ -120,11 +127,14 @@ protected:
     sp<EffectBufferHalInterface> mInBuffer;
     sp<EffectBufferHalInterface> mOutBuffer;
     effect_config_t    mDownmixConfig;
+    const bool         mIsGameDap;
 
     // effect descriptor for the downmixer used by the mixer
     static effect_descriptor_t sDwnmFxDesc;
     // indicates whether a downmix effect has been found and is usable by this mixer
     static bool                sIsMultichannelCapable;
+    static effect_descriptor_t sGameDapFxDesc;
+    static bool                sIsGameDapCapable;
     // FIXME: should we allow effects outside of the framework?
     // We need to here. A special ioId that must be <= -2 so it does not map to a session.
     static const int32_t SESSION_ID_INVALID_AND_IGNORED = -2;

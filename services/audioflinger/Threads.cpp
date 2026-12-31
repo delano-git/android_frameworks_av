@@ -6173,6 +6173,12 @@ PlaybackThread::mixer_state MixerThread::prepareTracks_l(
                 // cast away constness for this generic API.
                 const_cast<void *>(reinterpret_cast<const void *>(&playbackRate)));
 
+            mAudioMixer->setParameter(
+                trackId,
+                AudioMixer::TRACK,
+                AudioMixer::OUTPUT_DEVICE,
+                (void *)(uintptr_t)deviceTypesToBitMask(outDeviceTypes_l()));
+
             track->setTeePatchesPlaybackRate_l(playbackRate);
             /*
              * Select the appropriate output buffer for the track.

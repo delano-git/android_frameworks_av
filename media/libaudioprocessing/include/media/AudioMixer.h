@@ -51,6 +51,7 @@ public:
         HAPTIC_ENABLED  = 0x4007, // Set haptic data from this track should be played or not.
         HAPTIC_SCALE = 0x4008, // Set the scale to play haptic data.
         HAPTIC_MAX_AMPLITUDE = 0x4009, // Set the max amplitude allowed for haptic data.
+        OUTPUT_DEVICE = 0x4400,
         // for target TIMESTRETCH
         PLAYBACK_RATE   = 0x4300, // Configure timestretch on this track name;
                                   // parameter 'value' is a pointer to the new playback rate.
@@ -92,6 +93,7 @@ private:
 
         status_t    prepareForDownmix();
         void        unprepareForDownmix();
+        void        setOutputDevice(audio_devices_t device);
         status_t    prepareForReformat();
         void        unprepareForReformat();
         status_t    prepareForAdjustChannels(size_t frames);
@@ -136,6 +138,9 @@ private:
         audio_format_t mDownmixRequiresFormat;  // required downmixer format
                                                 // AUDIO_FORMAT_PCM_16_BIT if 16 bit necessary
                                                 // AUDIO_FORMAT_INVALID if no required format
+
+        audio_devices_t      mOutputDevice = AUDIO_DEVICE_NONE;
+        bool                 mUsesGameDap = false;
 
         AudioPlaybackRate    mPlaybackRate;
 

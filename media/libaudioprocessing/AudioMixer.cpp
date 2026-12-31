@@ -147,6 +147,7 @@ void AudioMixer::Track::unprepareForDownmix() {
     }
 
     mDownmixRequiresFormat = AUDIO_FORMAT_INVALID;
+    mUsesGameDap = false;
     if (mDownmixerBufferProvider.get() != nullptr) {
         // this track had previously been configured with a downmixer, delete it
         mDownmixerBufferProvider.reset(nullptr);
@@ -170,6 +171,20 @@ status_t AudioMixer::Track::prepareForDownmix()
                     && isAudioChannelPositionMask(mMixerChannelMask))) {
         return NO_ERROR;
     }
+    if (DownmixerBufferProvider::isGameDapSupported(channelMask, mMixerChannelMask)) {
+        auto gameDap = std::make_unique<DownmixerBufferProvider>(
+                channelMask, mMixerChannelMask, AUDIO_FORMAT_PCM_FLOAT,
+                sampleRate, sessionId, kCopyBufferFrameCount, true /*useGameDap*/);
+        if (gameDap->isValid()) {
+            gameDap->setOutputDevice(mOutputDevice);
+            mDownmixerBufferProvider = std::move(gameDap);
+            mUsesGameDap = true;
+            mDownmixRequiresFormat = AUDIO_FORMAT_PCM_FLOAT;
+            reconfigureBufferProviders();
+            return NO_ERROR;
+        }
+    }
+
     // DownmixerBufferProvider is only used for position masks.
     if (audio_channel_mask_get_representation(channelMask)
                 == AUDIO_CHANNEL_REPRESENTATION_POSITION
@@ -215,6 +230,18 @@ status_t AudioMixer::Track::prepareForDownmix()
     // Remix always finds a conversion whereas Downmixer effect above may fail.
     reconfigureBufferProviders();
     return NO_ERROR;
+}
+
+void AudioMixer::Track::setOutputDevice(audio_devices_t device)
+{
+    if (mOutputDevice == device) {
+        return;
+    }
+    mOutputDevice = device;
+    if (mUsesGameDap) {
+        static_cast<DownmixerBufferProvider *>(mDownmixerBufferProvider.get())
+                ->setOutputDevice(device);
+    }
 }
 
 void AudioMixer::Track::unprepareForReformat() {
@@ -453,6 +480,9 @@ void AudioMixer::setParameter(int name, int target, int param, void *value)
                 track->mHapticMaxAmplitude = hapticMaxAmplitude;
             }
             } break;
+        case OUTPUT_DEVICE:
+            track->setOutputDevice(static_cast<audio_devices_t>(valueInt));
+            break;
         case TEE_BUFFER:
             if (track->teeBuffer != valueBuf) {
                 track->teeBuffer = valueBuf;
@@ -472,7 +502,15 @@ void AudioMixer::setParameter(int name, int target, int param, void *value)
         }
         break;
 
-    case RESAMPLE:
+    case RESAMPLE: {
+        const uint32_t previousSampleRate = track->sampleRate;
+        AudioMixerBase::setParameter(name, target, param, value);
+        if (track->sampleRate != previousSampleRate && track->mUsesGameDap) {
+            track->prepareForDownmix();
+            track->prepareForReformat();
+            invalidate();
+        }
+        } break;
     case RAMP_VOLUME:
     case VOLUME:
         AudioMixerBase::setParameter(name, target, param, value);

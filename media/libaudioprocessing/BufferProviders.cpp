@@ -37,6 +37,9 @@
 
 namespace android {
 
+static constexpr effect_uuid_t kGameDapUuid = {
+        0x3783c334, 0xd3a0, 0x4d13, 0x874f, {0x00, 0x32, 0xe5, 0xfb, 0x80, 0xe2}};
+
 // ----------------------------------------------------------------------------
 CopyBufferProvider::CopyBufferProvider(size_t inputFrameSize,
         size_t outputFrameSize, size_t bufferFrameCount) :
@@ -143,16 +146,17 @@ void CopyBufferProvider::setBufferProvider(AudioBufferProvider *p) {
 DownmixerBufferProvider::DownmixerBufferProvider(
         audio_channel_mask_t inputChannelMask,
         audio_channel_mask_t outputChannelMask, audio_format_t format,
-        uint32_t sampleRate, int32_t sessionId, size_t bufferFrameCount) :
+        uint32_t sampleRate, int32_t sessionId, size_t bufferFrameCount, bool useGameDap) :
         CopyBufferProvider(
             audio_bytes_per_sample(format) * audio_channel_count_from_out_mask(inputChannelMask),
             audio_bytes_per_sample(format) * audio_channel_count_from_out_mask(outputChannelMask),
-            bufferFrameCount)  // set bufferFrameCount to 0 to do in-place
+            bufferFrameCount),  // set bufferFrameCount to 0 to do in-place
+        mIsGameDap(useGameDap)
 {
     ALOGV("DownmixerBufferProvider(%p)(%#x, %#x, %#x %u %d %d)",
             this, inputChannelMask, outputChannelMask, format,
             sampleRate, sessionId, (int)bufferFrameCount);
-    if (!sIsMultichannelCapable) {
+    if (mIsGameDap ? !sIsGameDapCapable : !sIsMultichannelCapable) {
         ALOGE("DownmixerBufferProvider() error: not multichannel capable");
         return;
     }
@@ -161,7 +165,7 @@ DownmixerBufferProvider::DownmixerBufferProvider(
         ALOGE("DownmixerBufferProvider() error: could not obtain the effects factory");
         return;
     }
-    if (mEffectsFactory->createEffect(&sDwnmFxDesc.uuid,
+    if (mEffectsFactory->createEffect(mIsGameDap ? &sGameDapFxDesc.uuid : &sDwnmFxDesc.uuid,
                                       sessionId,
                                       SESSION_ID_INVALID_AND_IGNORED,
                                       AUDIO_PORT_HANDLE_NONE,
@@ -216,6 +220,21 @@ DownmixerBufferProvider::DownmixerBufferProvider(
      int cmdStatus;
      uint32_t replySize = sizeof(int);
 
+     if (mIsGameDap) {
+         status = mDownmixInterface->command(
+                 EFFECT_CMD_INIT, 0, nullptr, &replySize, &cmdStatus);
+         if (status != 0 || cmdStatus != 0) {
+             ALOGE("DownmixerBufferProvider() error %d cmdStatus %d while initializing game DAP",
+                     status, cmdStatus);
+             mOutBuffer.clear();
+             mInBuffer.clear();
+             mDownmixInterface.clear();
+             mEffectsFactory.clear();
+             return;
+         }
+         replySize = sizeof(int);
+     }
+
      // Configure downmixer
      status = mDownmixInterface->command(
              EFFECT_CMD_SET_CONFIG /*cmdCode*/, sizeof(effect_config_t) /*cmdSize*/,
@@ -243,6 +262,11 @@ DownmixerBufferProvider::DownmixerBufferProvider(
          mInBuffer.clear();
          mDownmixInterface.clear();
          mEffectsFactory.clear();
+         return;
+     }
+
+     if (mIsGameDap) {
+         ALOGI("Using game DAP for channel mask %#x at %u Hz", inputChannelMask, sampleRate);
          return;
      }
 
@@ -281,6 +305,20 @@ DownmixerBufferProvider::~DownmixerBufferProvider()
     if (mDownmixInterface != 0) {
         mDownmixInterface->close();
     }
+}
+
+void DownmixerBufferProvider::setOutputDevice(audio_devices_t device)
+{
+    if (!mIsGameDap || !isValid() || device == AUDIO_DEVICE_NONE) {
+        return;
+    }
+    uint32_t deviceBits = device;
+    int cmdStatus = 0;
+    uint32_t replySize = sizeof(cmdStatus);
+    const status_t status = mDownmixInterface->command(
+            EFFECT_CMD_SET_DEVICE, sizeof(deviceBits), &deviceBits, &replySize, &cmdStatus);
+    ALOGW_IF(status != 0 || cmdStatus != 0,
+            "%s(%#x) error %d cmdStatus %d", __func__, deviceBits, status, cmdStatus);
 }
 
 void DownmixerBufferProvider::copyFrames(void *dst, const void *src, size_t frames)
@@ -333,11 +371,23 @@ void DownmixerBufferProvider::copyFrames(void *dst, const void *src, size_t fram
         }
     }
     ALOGW_IF(!sIsMultichannelCapable, "unable to find downmix effect");
+
+    for (uint32_t i = 0; i < numEffects; i++) {
+        if (effectsFactory->getDescriptor(i, &sGameDapFxDesc) == 0
+                && memcmp(&sGameDapFxDesc.uuid, &kGameDapUuid, sizeof(effect_uuid_t)) == 0) {
+            ALOGI("found effect \"%s\" from %s",
+                    sGameDapFxDesc.name, sGameDapFxDesc.implementor);
+            sIsGameDapCapable = true;
+            break;
+        }
+    }
     return NO_INIT;
 }
 
 /*static*/ bool DownmixerBufferProvider::sIsMultichannelCapable = false;
 /*static*/ effect_descriptor_t DownmixerBufferProvider::sDwnmFxDesc;
+/*static*/ bool DownmixerBufferProvider::sIsGameDapCapable = false;
+/*static*/ effect_descriptor_t DownmixerBufferProvider::sGameDapFxDesc;
 
 RemixBufferProvider::RemixBufferProvider(audio_channel_mask_t inputChannelMask,
         audio_channel_mask_t outputChannelMask, audio_format_t format,
